@@ -7,10 +7,10 @@ Library     Collections
 Execute TestBench2robotframeWork Write
     [Arguments]    ${configuration_file}    ${testbench_report}    ${result_code}=${0}    ${error_message}=${None}
     VAR    @{config_arguments}
-    ...    ${ATEST_DIR}/../.venv/Scripts/python
+    ...    ${{sys.executable}}
     ...    -m
     ...    testbench2robotframework
-    ...    write
+    ...    generate-tests
     IF    $configuration_file
         Append To List    ${config_arguments}    -c    ${configuration_file}
     END

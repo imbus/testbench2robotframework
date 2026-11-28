@@ -351,41 +351,89 @@ class RfTestCase:
         self, keyword_calls: list[RFKeywordCallInformation]
     ) -> list[list[Statement]]:
         keyword_lists: list[list[Statement]] = [[]]
-        tc_index = 0
         is_first_atomic = True
-        group_stack: list[tuple[Group, int]] = []
+        # Compounds enclosing the current keyword call: their GROUP block or
+        # COMMENT line, together with the call they were created from.
+        open_compounds: list[tuple[Group | Comment, RFKeywordCallInformation]] = []
         for keyword_call in keyword_calls:
+            if (
+                not keyword_call.is_atomic
+                and self.config.compound_keyword_logging == CompoundKeywordLogging.NONE
+            ):
+                continue
+            while open_compounds and open_compounds[-1][1].indent >= keyword_call.indent:
+                open_compounds.pop()
             if keyword_call.is_atomic:
                 if (
-                    self.is_splitting_ia(keyword_call, keyword_lists, tc_index)
+                    self.is_splitting_ia(keyword_call, keyword_lists, len(keyword_lists) - 1)
                     and not is_first_atomic
                 ):
-                    tc_index += 1
-                    keyword_lists.append([])
+                    new_phase = self._start_new_phase(keyword_lists[-1], open_compounds)
+                    if keyword_lists[-1]:
+                        keyword_lists.append(new_phase)
+                    else:
+                        keyword_lists[-1] = new_phase
                 is_first_atomic = False
-                atomic_keyword_call = self._create_rf_keyword(keyword_call)
-                while group_stack and group_stack[-1][1] >= keyword_call.indent:
-                    group_stack.pop()
-                if group_stack:
-                    group_stack[-1][0].body.append(atomic_keyword_call)
-                else:
-                    keyword_lists[tc_index].append(atomic_keyword_call)
-            elif (
-                not keyword_call.is_atomic
-                and self.config.compound_keyword_logging != CompoundKeywordLogging.NONE
-            ):
-                compound_keyword_call = self._create_rf_compound_keyword(
+                node = self._create_rf_keyword(keyword_call)
+            else:
+                node = self._create_rf_compound_keyword(
                     keyword_call, self.config.compound_keyword_logging
                 )
-                while group_stack and group_stack[-1][1] >= keyword_call.indent:
-                    group_stack.pop()
-                if group_stack:
-                    group_stack[-1][0].body.append(compound_keyword_call)
-                else:
-                    keyword_lists[tc_index].append(compound_keyword_call)
-                if Group and self.config.compound_keyword_logging == CompoundKeywordLogging.GROUP:
-                    group_stack.append((compound_keyword_call, keyword_call.indent))
+            self._innermost_container(keyword_lists[-1], open_compounds).append(node)
+            if not keyword_call.is_atomic:
+                open_compounds.append((node, keyword_call))
         return keyword_lists
+
+    @staticmethod
+    def _innermost_container(
+        phase: list[Statement],
+        open_compounds: list[tuple[Group | Comment, RFKeywordCallInformation]],
+    ) -> list:
+        """The body a new keyword call goes into: the innermost open GROUP, else the phase."""
+        for node, _ in reversed(open_compounds):
+            if Group and isinstance(node, Group):
+                return node.body
+        return phase
+
+    def _start_new_phase(
+        self,
+        old_phase: list[Statement],
+        open_compounds: list[tuple[Group | Comment, RFKeywordCallInformation]],
+    ) -> list[Statement]:
+        """Starts the phase a splitting keyword opens and carries the open compounds over.
+
+        The split belongs right before the splitting keyword, so the compounds
+        enclosing it continue in the new phase: one without content in the old
+        phase moves there, one with content stays closed in the old phase and is
+        reopened under the same name. 'open_compounds' is updated to the nodes
+        of the new phase.
+        """
+        moved: set[int] = set()
+        for index in reversed(range(len(open_compounds))):
+            node = open_compounds[index][0]
+            is_group = bool(Group) and isinstance(node, Group)
+            # A GROUP sits in the body of the enclosing GROUP; COMMENT lines are flat.
+            parent = open_compounds[index - 1][0].body if is_group and index else old_phase
+            if (is_group and node.body) or not parent or parent[-1] is not node:
+                break
+            parent.pop()
+            moved.add(id(node))
+
+        new_phase: list[Statement] = []
+        container: list = new_phase
+        for index, (old_node, keyword_call) in enumerate(open_compounds):
+            node = (
+                old_node
+                if id(old_node) in moved
+                else self._create_rf_compound_keyword(
+                    keyword_call, self.config.compound_keyword_logging
+                )
+            )
+            open_compounds[index] = (node, keyword_call)
+            container.append(node)
+            if Group and isinstance(node, Group):
+                container = node.body
+        return new_phase
 
     def is_splitting_ia(self, keyword_call, keyword_lists, tc_index):
         return (
